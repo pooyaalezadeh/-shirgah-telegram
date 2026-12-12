@@ -9,8 +9,8 @@ const STORE = {
 };
 
 const SEED_PRODUCTS = [
-  {id:1,name:"شیر محلی",price:35000,stock:20,description:"شیر تازه و خوش‌طعم",article:"شیر محلی یکی از محصولات پرطرفدار لبنی است. در یخچال نگهداری شود."},
-  {id:2,name:"ماست محلی",price:60000,stock:20,description:"ماست محلی با طعم سنتی",article:"ماست محلی یکی از فرآورده‌های لبنی پرمصرف است. در یخچال نگهداری شود."},
+  {id:1,name:"شیر محلی",price:35000,stock:20,description:"شیر تازه و خوش‌طعم",article:"شیر محلی یکی از محصولات پرطرفدار لبنی است."},
+  {id:2,name:"ماست محلی",price:60000,stock:20,description:"ماست محلی با طعم سنتی",article:"ماست محلی یکی از فرآورده‌های لبنی پرمصرف است."},
   {id:3,name:"پنیر محلی",price:85000,stock:20,description:"پنیر محلی مناسب صبحانه",article:"پنیر محلی از محصولات محبوب سفره صبحانه است."},
   {id:4,name:"کره محلی",price:120000,stock:20,description:"کره محلی خوش‌عطر",article:"کره محلی برای صبحانه و پخت‌وپز استفاده می‌شود."},
   {id:5,name:"دوغ محلی",price:25000,stock:20,description:"دوغ محلی خوش‌طعم",article:"دوغ یکی از نوشیدنی‌های لبنی پرطرفدار است."}
@@ -34,6 +34,15 @@ const adminMenu = {
   resize_keyboard: true
 };
 
+function normalize(text) {
+  return String(text || "")
+    .replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d))
+    .replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
+    .replace(/[يى]/g, "ی")
+    .replace(/ك/g, "ک")
+    .trim();
+}
+
 function money(value) {
   return Number(value).toLocaleString("fa-IR") + " تومان";
 }
@@ -50,8 +59,9 @@ async function telegram(env, method, data = {}) {
 
   const result = await response.json();
 
-  if (!result.ok) {
-    console.error("Telegram API error:", result.description);
+  if (!response.ok || !result.ok) {
+    console.error("Telegram API error:", result.description || response.status);
+    throw new Error("Telegram API request failed");
   }
 
   return result;
@@ -68,7 +78,7 @@ async function send(env, chatId, text, extra = {}) {
 async function setupDB(db) {
   await db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS products (
-      id INTEGER PRIMARY KEY,
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       price INTEGER NOT NULL,
       stock INTEGER DEFAULT 0,
@@ -76,8 +86,9 @@ async function setupDB(db) {
       article TEXT DEFAULT '',
       photo TEXT DEFAULT ''
     )`),
+
     db.prepare(`CREATE TABLE IF NOT EXISTS orders (
-      id INTEGER PRIMARY KEY,
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
       customer_name TEXT NOT NULL,
       phone TEXT NOT NULL,
@@ -88,13 +99,21 @@ async function setupDB(db) {
       status TEXT DEFAULT 'در انتظار بررسی',
       created_at TEXT NOT NULL
     )`),
+
     db.prepare(`CREATE TABLE IF NOT EXISTS admins (
       user_id INTEGER PRIMARY KEY
     )`),
+
     db.prepare(`CREATE TABLE IF NOT EXISTS sessions (
       user_id INTEGER PRIMARY KEY,
       data TEXT NOT NULL
-    )`)
+    )`),
+
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_orders_user
+      ON orders(user_id)`),
+
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_orders_created
+      ON orders(created_at)`)
   ]);
 
   const count = await db.prepare(
@@ -114,12 +133,15 @@ async function setupDB(db) {
   }
 }
 
-async function isAdmin(env, id) {
-  const ids = (env.ADMIN_IDS || "")
+function adminIds(env) {
+  return (env.ADMIN_IDS || "")
     .split(",")
-    .map(x => x.trim());
+    .map(x => x.trim())
+    .filter(Boolean);
+}
 
-  if (ids.includes(String(id))) return true;
+async function isAdmin(env, id) {
+  if (adminIds(env).includes(String(id))) return true;
 
   const result = await env.DB.prepare(
     "SELECT user_id FROM admins WHERE user_id = ?"
@@ -218,7 +240,7 @@ async function showProduct(env,chatId,id) {
 }
 
 async function handleCallback(env,query) {
-  const chatId = query.message.chat.id;
+  const chatId = query.message?.chat?.id;
   const userId = query.from.id;
   const data = query.data || "";
 
@@ -226,16 +248,21 @@ async function handleCallback(env,query) {
     callback_query_id:query.id
   });
 
+  if (!chatId) return;
+
   const [action,value] = data.split(":");
+  const id = Number(value);
+
+  if (!Number.isInteger(id) || id < 1) return;
 
   if (action === "product") {
-    return showProduct(env,chatId,Number(value));
+    return showProduct(env,chatId,id);
   }
 
   if (action === "article") {
     const p = await env.DB.prepare(
       "SELECT * FROM products WHERE id = ?"
-    ).bind(Number(value)).first();
+    ).bind(id).first();
 
     if (!p) return send(env,chatId,"محصول پیدا نشد.");
 
@@ -249,7 +276,7 @@ async function handleCallback(env,query) {
   if (action === "order") {
     const p = await env.DB.prepare(
       "SELECT * FROM products WHERE id = ?"
-    ).bind(Number(value)).first();
+    ).bind(id).first();
 
     if (!p || p.stock <= 0) {
       return send(env,chatId,"این محصول فعلاً موجود نیست.");
@@ -269,9 +296,7 @@ async function handleCallback(env,query) {
 }
 
 function smartAnswer(question,products) {
-  const q = question.toLowerCase()
-    .replace(/[يى]/g,"ی")
-    .replace(/ك/g,"ک");
+  const q = normalize(question).toLowerCase();
 
   if (/سلام|درود|صبح بخیر/.test(q)) {
     return "سلام و خوش آمدید 🌹\nمن دستیار فروشگاه لبنیات شیرگاه هستم.";
@@ -291,7 +316,7 @@ function smartAnswer(question,products) {
   }
 
   const product = products.find(p =>
-    q.includes(p.name.toLowerCase())
+    q.includes(normalize(p.name).toLowerCase())
   );
 
   if (product) {
@@ -309,10 +334,198 @@ function smartAnswer(question,products) {
   return "🌹 می‌توانید درباره محصولات، قیمت‌ها، سفارش‌ها و آدرس فروشگاه از من سؤال کنید.";
 }
 
+async function createOrder(env, chatId, userId, session, phone) {
+  const p = await env.DB.prepare(
+    "SELECT * FROM products WHERE id = ?"
+  ).bind(session.productId).first();
+
+  if (!p) {
+    await clearSession(env.DB,userId);
+    return send(env,chatId,"محصول پیدا نشد.");
+  }
+
+  const quantity = session.quantity;
+
+  if (p.stock < quantity) {
+    await clearSession(env.DB,userId);
+    return send(env,chatId,"موجودی محصول کافی نیست.");
+  }
+
+  const now = new Date().toISOString();
+
+  // کاهش موجودی و ثبت سفارش در یک batch
+  // ثبت سفارش فقط در صورت موفقیت کاهش موجودی انجام می‌شود.
+  const results = await env.DB.batch([
+    env.DB.prepare(`
+      UPDATE products
+      SET stock = stock - ?
+      WHERE id = ? AND stock >= ?
+    `).bind(quantity,p.id,quantity),
+
+    env.DB.prepare(`
+      INSERT INTO orders
+      (user_id,customer_name,phone,product,product_id,quantity,total,created_at)
+      SELECT ?,?,?,?,?,?,price * ?,?
+      FROM products
+      WHERE id = ? AND changes() = 1
+    `).bind(
+      userId,
+      session.customerName,
+      phone,
+      p.name,
+      p.id,
+      quantity,
+      quantity,
+      now,
+      p.id
+    )
+  ]);
+
+  if (!results[0]?.meta?.changes || !results[1]?.meta?.changes) {
+    await clearSession(env.DB,userId);
+    return send(env,chatId,"ثبت سفارش انجام نشد؛ لطفاً موجودی محصول را دوباره بررسی کنید.");
+  }
+
+  const orderId = results[1].meta.last_row_id;
+  const total = p.price * quantity;
+
+  await clearSession(env.DB,userId);
+
+  await send(env,chatId,
+    `✅ سفارش شما ثبت شد.\n\nشماره سفارش: ${orderId}\nمحصول: ${p.name}\nتعداد: ${quantity}\nمبلغ: ${money(total)}\n\nپرداخت: حضوری\nوضعیت: در انتظار بررسی`,
+    {reply_markup:mainMenu}
+  );
+
+  for (const id of adminIds(env)) {
+    await send(env,id,
+      `🔔 سفارش جدید\n\nشماره: ${orderId}\nنام: ${session.customerName}\nتلفن: ${phone}\nمحصول: ${p.name}\nتعداد: ${quantity}\nمبلغ: ${money(total)}`
+    );
+  }
+}
+
+async function handleAdminCommand(env,msg,admin) {
+  const chatId = msg.chat.id;
+  const text = normalize(msg.text);
+
+  if (!admin) return false;
+
+  if (text.startsWith("/addproduct ")) {
+    const parts = text.slice(12).split("|").map(x=>x.trim());
+
+    if (parts.length < 3) {
+      await send(env,chatId,
+        "فرمت افزودن محصول:\n/addproduct نام|قیمت|موجودی|توضیحات"
+      );
+      return true;
+    }
+
+    const [name,priceText,stockText,description=""] = parts;
+    const price = Number(priceText);
+    const stock = Number(stockText);
+
+    if (!name || name.length > 100 ||
+        !Number.isSafeInteger(price) || price < 0 ||
+        !Number.isInteger(stock) || stock < 0) {
+      await send(env,chatId,"اطلاعات محصول معتبر نیست.");
+      return true;
+    }
+
+    const result = await env.DB.prepare(`
+      INSERT INTO products (name,price,stock,description)
+      VALUES (?,?,?,?)
+    `).bind(name,price,stock,description).run();
+
+    await send(env,chatId,
+      `✅ محصول اضافه شد.\nشناسه: ${result.meta.last_row_id}\nنام: ${name}`,
+      {reply_markup:adminMenu}
+    );
+    return true;
+  }
+
+  if (text.startsWith("/setprice ")) {
+    const parts = text.split(/\s+/);
+    const id = Number(parts[1]);
+    const price = Number(parts[2]);
+
+    if (!Number.isInteger(id) || id < 1 ||
+        !Number.isSafeInteger(price) || price < 0) {
+      await send(env,chatId,"فرمت صحیح:\n/setprice شناسه قیمت");
+      return true;
+    }
+
+    const result = await env.DB.prepare(
+      "UPDATE products SET price = ? WHERE id = ?"
+    ).bind(price,id).run();
+
+    await send(env,chatId,
+      result.meta.changes
+        ? "✅ قیمت محصول تغییر کرد."
+        : "محصول پیدا نشد."
+    );
+    return true;
+  }
+
+  if (text.startsWith("/stock ")) {
+    const parts = text.split(/\s+/);
+    const id = Number(parts[1]);
+    const stock = Number(parts[2]);
+
+    if (!Number.isInteger(id) || id < 1 ||
+        !Number.isInteger(stock) || stock < 0) {
+      await send(env,chatId,"فرمت صحیح:\n/stock شناسه موجودی");
+      return true;
+    }
+
+    const result = await env.DB.prepare(
+      "UPDATE products SET stock = ? WHERE id = ?"
+    ).bind(stock,id).run();
+
+    await send(env,chatId,
+      result.meta.changes
+        ? "✅ موجودی محصول تغییر کرد."
+        : "محصول پیدا نشد."
+    );
+    return true;
+  }
+
+  if (text.startsWith("/status ")) {
+    const parts = text.split(/\s+/);
+    const id = Number(parts[1]);
+    const status = parts.slice(2).join(" ");
+
+    if (!Number.isInteger(id) || id < 1 || !status || status.length > 80) {
+      await send(env,chatId,"فرمت صحیح:\n/status شماره سفارش وضعیت جدید");
+      return true;
+    }
+
+    const result = await env.DB.prepare(
+      "UPDATE orders SET status = ? WHERE id = ?"
+    ).bind(status,id).run();
+
+    if (!result.meta.changes) {
+      await send(env,chatId,"سفارش پیدا نشد.");
+      return true;
+    }
+
+    const order = await env.DB.prepare(
+      "SELECT user_id FROM orders WHERE id = ?"
+    ).bind(id).first();
+
+    await send(env,order.user_id,
+      `📦 وضعیت سفارش شماره ${id} تغییر کرد:\n${status}`
+    );
+
+    await send(env,chatId,"✅ وضعیت سفارش به‌روزرسانی شد.");
+    return true;
+  }
+
+  return false;
+}
+
 async function handleMessage(env,msg) {
   const chatId = msg.chat.id;
   const userId = msg.from.id;
-  const text = (msg.text || "").trim();
+  const text = normalize(msg.text || "");
   const admin = await isAdmin(env,userId);
 
   if (text === "/start") {
@@ -328,15 +541,29 @@ async function handleMessage(env,msg) {
     return send(env,chatId,`شناسه عددی شما: ${userId}`);
   }
 
+  if (text === "/cancel") {
+    await clearSession(env.DB,userId);
+    return send(env,chatId,"عملیات لغو شد.",{reply_markup:mainMenu});
+  }
+
   if (text === "/admin") {
     if (!admin) return send(env,chatId,"شما دسترسی مدیریت ندارید.");
 
-    return send(env,chatId,"⚙️ پنل مدیریت شیرگاه",{
-      reply_markup:adminMenu
-    });
+    return send(env,chatId,
+      "⚙️ پنل مدیریت شیرگاه\n\nدستورات مدیریت:\n/addproduct نام|قیمت|موجودی|توضیحات\n/setprice شناسه قیمت\n/stock شناسه موجودی\n/status شماره سفارش وضعیت",
+      {reply_markup:adminMenu}
+    );
   }
 
-  if (text === "/myorders" || text === "📦 پیگیری سفارش") {
+  if (admin && await handleAdminCommand(env,msg,admin)) {
+    return;
+  }
+
+  if (text === "🛍 محصولات فروشگاه" || text === "📝 ثبت سفارش") {
+    return showProducts(env,chatId);
+  }
+
+  if (text === "📦 پیگیری سفارش" || text === "/myorders") {
     const rows = await env.DB.prepare(
       "SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 10"
     ).bind(userId).all();
@@ -359,7 +586,7 @@ async function handleMessage(env,msg) {
       const quantity = Number(text);
 
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1000) {
-        return send(env,chatId,"لطفاً تعداد معتبر وارد کنید.");
+        return send(env,chatId,"لطفاً تعداد معتبر وارد کنید. برای لغو /cancel را بفرستید.");
       }
 
       session.quantity = quantity;
@@ -388,57 +615,14 @@ async function handleMessage(env,msg) {
         return send(env,chatId,"شماره تماس معتبر وارد کنید.");
       }
 
-      const p = await env.DB.prepare(
-        "SELECT * FROM products WHERE id = ?"
-      ).bind(session.productId).first();
-
-      if (!p || p.stock < session.quantity) {
-        await clearSession(env.DB,userId);
-        return send(env,chatId,"موجودی محصول کافی نیست.");
-      }
-
-      const total = p.price * session.quantity;
-      const now = new Date().toISOString();
-
-      const result = await env.DB.prepare(`
-        INSERT INTO orders
-        (user_id,customer_name,phone,product,product_id,quantity,total,created_at)
-        VALUES (?,?,?,?,?,?,?,?)
-      `).bind(
-        userId,session.customerName,phone,p.name,p.id,
-        session.quantity,total,now
-      ).run();
-
-      await env.DB.prepare(
-        "UPDATE products SET stock = stock - ? WHERE id = ?"
-      ).bind(session.quantity,p.id).run();
-
-      await clearSession(env.DB,userId);
-
-      await send(env,chatId,
-        `✅ سفارش شما ثبت شد.\n\nشماره سفارش: ${result.meta.last_row_id}\nمحصول: ${p.name}\nتعداد: ${session.quantity}\nمبلغ: ${money(total)}\n\nپرداخت: حضوری\nوضعیت: در انتظار بررسی`,
-        {reply_markup:mainMenu}
-      );
-
-      const adminIds = (env.ADMIN_IDS || "")
-        .split(",").map(x=>x.trim()).filter(Boolean);
-
-      for (const id of adminIds) {
-        await send(env,id,
-          `🔔 سفارش جدید\n\nشماره: ${result.meta.last_row_id}\nنام: ${session.customerName}\nتلفن: ${phone}\nمحصول: ${p.name}\nتعداد: ${session.quantity}\nمبلغ: ${money(total)}`
-        );
-      }
-
-      return;
+      return createOrder(env,chatId,userId,session,phone);
     }
   }
 
-  if (text === "🛍 محصولات فروشگاه" || text === "📝 ثبت سفارش") {
-    return showProducts(env,chatId);
-  }
-
   if (text === "🤖 راهنمای هوشمند") {
-    return send(env,chatId,"سؤال خود را درباره محصولات، قیمت‌ها یا فروشگاه بنویسید.");
+    return send(env,chatId,
+      "سؤال خود را درباره محصولات، قیمت‌ها یا فروشگاه بنویسید."
+    );
   }
 
   if (text === "📞 تماس با ما") {
@@ -469,9 +653,11 @@ async function handleMessage(env,msg) {
       `${p.id}: ${p.name} | ${money(p.price)} | موجودی: ${p.stock}`
     ).join("\n");
 
-    return send(env,chatId,"📚 محصولات:\n\n"+(output || "محصولی وجود ندارد."),{
-      reply_markup:adminMenu
-    });
+    return send(env,chatId,
+      "📚 محصولات:\n\n"+(output || "محصولی وجود ندارد.")+
+      "\n\nبرای مدیریت از دستورات /addproduct و /setprice و /stock استفاده کنید.",
+      {reply_markup:adminMenu}
+    );
   }
 
   if (admin && text === "📋 مشاهده سفارش‌ها") {
@@ -483,17 +669,18 @@ async function handleMessage(env,msg) {
       `شماره: ${o.id}\nنام: ${o.customer_name}\nتلفن: ${o.phone}\nمحصول: ${o.product}\nتعداد: ${o.quantity}\nمبلغ: ${money(o.total)}\nوضعیت: ${o.status}`
     ).join("\n\n");
 
-    return send(env,chatId,"📋 سفارش‌ها:\n\n"+(output || "سفارشی وجود ندارد."));
+    return send(env,chatId,
+      "📋 سفارش‌ها:\n\n"+(output || "سفارشی وجود ندارد.")
+    );
   }
 
   if (admin && text === "🔙 منوی اصلی") {
-    return send(env,chatId,"منوی اصلی",{
-      reply_markup:mainMenu
-    });
+    return send(env,chatId,"منوی اصلی",{reply_markup:mainMenu});
   }
 
   if (text && !text.startsWith("/")) {
     const products = await getProducts(env.DB);
+
     return send(env,chatId,smartAnswer(text,products),{
       reply_markup:mainMenu
     });
@@ -503,7 +690,9 @@ async function handleMessage(env,msg) {
 export default {
   async fetch(request,env) {
     if (request.method === "GET") {
-      return new Response("Shirgah Telegram Worker is running.");
+      return new Response("Shirgah Telegram Worker is running.",{
+        headers:{"Content-Type":"text/plain; charset=utf-8"}
+      });
     }
 
     if (request.method !== "POST") {
@@ -511,10 +700,13 @@ export default {
     }
 
     if (!env.DB || !env.TELEGRAM_BOT_TOKEN || !env.WEBHOOK_SECRET) {
+      console.error("Missing Worker configuration.");
       return new Response("Worker configuration incomplete",{status:500});
     }
 
-    const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+    const secret = request.headers.get(
+      "X-Telegram-Bot-Api-Secret-Token"
+    );
 
     if (secret !== env.WEBHOOK_SECRET) {
       return new Response("Unauthorized",{status:401});
