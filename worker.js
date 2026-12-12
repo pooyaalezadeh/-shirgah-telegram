@@ -353,8 +353,6 @@ async function createOrder(env, chatId, userId, session, phone) {
 
   const now = new Date().toISOString();
 
-  // کاهش موجودی و ثبت سفارش در یک batch
-  // ثبت سفارش فقط در صورت موفقیت کاهش موجودی انجام می‌شود.
   const results = await env.DB.batch([
     env.DB.prepare(`
       UPDATE products
@@ -523,6 +521,8 @@ async function handleAdminCommand(env,msg,admin) {
 }
 
 async function handleMessage(env,msg) {
+  if (!msg.from || !msg.chat) return;
+
   const chatId = msg.chat.id;
   const userId = msg.from.id;
   const text = normalize(msg.text || "");
@@ -689,14 +689,69 @@ async function handleMessage(env,msg) {
 
 export default {
   async fetch(request,env) {
-    if (request.method === "GET") {
-      return new Response("Shirgah Telegram Worker is running.",{
-        headers:{"Content-Type":"text/plain; charset=utf-8"}
+    const url = new URL(request.url);
+
+    // سلامت Worker
+    if (request.method === "GET" && url.pathname === "/") {
+      return new Response("Shirgah Telegram Worker is running.", {
+        headers: {"Content-Type":"text/plain; charset=utf-8"}
       });
     }
 
+    // ثبت امن Webhook از طریق Cloudflare
+    if (url.pathname === "/setup-webhook") {
+      if (request.method !== "POST") {
+        return new Response("Method not allowed", {status:405});
+      }
+
+      if (!env.WEBHOOK_SETUP_KEY ||
+          !env.TELEGRAM_BOT_TOKEN ||
+          !env.WEBHOOK_SECRET) {
+        return new Response("Setup configuration incomplete", {
+          status:500
+        });
+      }
+
+      const auth = request.headers.get("Authorization");
+      const expected = `Bearer ${env.WEBHOOK_SETUP_KEY}`;
+
+      if (!auth || auth !== expected) {
+        return new Response("Unauthorized", {status:401});
+      }
+
+      try {
+        const webhookUrl = `${url.origin}/`;
+
+        const result = await telegram(env,"setWebhook",{
+          url:webhookUrl,
+          secret_token:env.WEBHOOK_SECRET,
+          allowed_updates:["message","callback_query"],
+          drop_pending_updates:false
+        });
+
+        return Response.json({
+          success:true,
+          message:"Shirgah Telegram Webhook registered successfully",
+          webhook_url:webhookUrl,
+          telegram_result:result.result
+        });
+      } catch (error) {
+        console.error("Webhook setup error:",error);
+
+        return Response.json({
+          success:false,
+          message:"Webhook registration failed"
+        },{status:502});
+      }
+    }
+
+    // دریافت پیام‌های تلگرام
     if (request.method !== "POST") {
       return new Response("Method not allowed",{status:405});
+    }
+
+    if (url.pathname !== "/") {
+      return new Response("Not found",{status:404});
     }
 
     if (!env.DB || !env.TELEGRAM_BOT_TOKEN || !env.WEBHOOK_SECRET) {
