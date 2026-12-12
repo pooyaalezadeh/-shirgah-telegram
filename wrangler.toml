@@ -7,3 +7,17 @@ compatibility_date = "2026-12-10"
 binding = "DB"
 database_name = "shirgah-telegram-db"
 database_id = "a2dee436-6fb3-4ec9-8daf-6a58892fb9d2"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1.0
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1.0
+persist = true
