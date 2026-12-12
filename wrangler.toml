@@ -1,11 +1,9 @@
 
 name = "shirgah-telegram"
 main = "worker.js"
-compatibility_date = "2026-12-12"
-
-workers_dev = true
+compatibility_date = "2026-12-10"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "shirgah-telegram-db"
-database_id = "REPLACE_WITH_DATABASE_ID"
+database_id = "a2dee436-6fb3-4ec9-8daf-6a58892fb9d2"
