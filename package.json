@@ -1,0 +1,20 @@
+
+{
+  "name": "shirgah-telegram",
+  "version": "1.0.0",
+  "description": "ربات تلگرام فروشگاه و لبنیات شیرگاه",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "keywords": [
+    "shirgah",
+    "telegram",
+    "dairy"
+  ],
+  "type": "commonjs",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "node-telegram-bot-api": "^0.66.0"
+  }
+}
