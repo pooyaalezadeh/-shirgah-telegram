@@ -34,8 +34,8 @@ const adminMenu = {
   resize_keyboard: true
 };
 
-function normalize(text) {
-  return String(text || "")
+function normalize(value) {
+  return String(value || "")
     .replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d))
     .replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
     .replace(/[يى]/g, "ی")
@@ -44,7 +44,14 @@ function normalize(text) {
 }
 
 function money(value) {
-  return Number(value).toLocaleString("fa-IR") + " تومان";
+  return Number(value || 0).toLocaleString("fa-IR") + " تومان";
+}
+
+function json(data, status = 200) {
+  return Response.json(data, {
+    status,
+    headers: {"Content-Type":"application/json; charset=utf-8"}
+  });
 }
 
 async function telegram(env, method, data = {}) {
@@ -60,7 +67,7 @@ async function telegram(env, method, data = {}) {
   const result = await response.json();
 
   if (!response.ok || !result.ok) {
-    console.error("Telegram API error:", result.description || response.status);
+    console.error("Telegram API:", result.description || response.status);
     throw new Error("Telegram API request failed");
   }
 
@@ -70,7 +77,7 @@ async function telegram(env, method, data = {}) {
 async function send(env, chatId, text, extra = {}) {
   return telegram(env, "sendMessage", {
     chat_id: chatId,
-    text,
+    text: String(text).slice(0, 4000),
     ...extra
   });
 }
@@ -120,21 +127,24 @@ async function setupDB(db) {
     "SELECT COUNT(*) AS total FROM products"
   ).first();
 
-  if (count.total === 0) {
-    for (const p of SEED_PRODUCTS) {
-      await db.prepare(`
+  // محصولات موجود حذف یا بازنویسی نمی‌شوند.
+  if (Number(count?.total || 0) === 0) {
+    const statements = SEED_PRODUCTS.map(p =>
+      db.prepare(`
         INSERT OR IGNORE INTO products
         (id,name,price,stock,description,article)
         VALUES (?,?,?,?,?,?)
       `).bind(
         p.id,p.name,p.price,p.stock,p.description,p.article
-      ).run();
-    }
+      )
+    );
+
+    await db.batch(statements);
   }
 }
 
 function adminIds(env) {
-  return (env.ADMIN_IDS || "")
+  return String(env.ADMIN_IDS || "")
     .split(",")
     .map(x => x.trim())
     .filter(Boolean);
@@ -143,11 +153,11 @@ function adminIds(env) {
 async function isAdmin(env, id) {
   if (adminIds(env).includes(String(id))) return true;
 
-  const result = await env.DB.prepare(
+  const row = await env.DB.prepare(
     "SELECT user_id FROM admins WHERE user_id = ?"
   ).bind(id).first();
 
-  return !!result;
+  return !!row;
 }
 
 async function getSession(db, id) {
@@ -166,9 +176,9 @@ async function getSession(db, id) {
 
 async function setSession(db, id, data) {
   await db.prepare(`
-    INSERT OR REPLACE INTO sessions (user_id,data)
+    INSERT OR REPLACE INTO sessions(user_id,data)
     VALUES (?,?)
-  `).bind(id,JSON.stringify(data)).run();
+  `).bind(id, JSON.stringify(data)).run();
 }
 
 async function clearSession(db, id) {
@@ -189,14 +199,14 @@ async function showProducts(env, chatId) {
   const products = await getProducts(env.DB);
 
   if (!products.length) {
-    return send(env,chatId,"هنوز محصولی ثبت نشده است.",{
-      reply_markup:mainMenu
+    return send(env, chatId, "هنوز محصولی ثبت نشده است.", {
+      reply_markup: mainMenu
     });
   }
 
   const keyboard = products.map(p => [{
-    text:`${p.name} | ${money(p.price)}`,
-    callback_data:`product:${p.id}`
+    text: `${p.name} | ${money(p.price)}`,
+    callback_data: `product:${p.id}`
   }]);
 
   return send(
@@ -207,56 +217,56 @@ async function showProducts(env, chatId) {
   );
 }
 
-async function showProduct(env,chatId,id) {
+async function showProduct(env, chatId, id) {
   const p = await env.DB.prepare(
     "SELECT * FROM products WHERE id = ?"
   ).bind(id).first();
 
-  if (!p) return send(env,chatId,"محصول پیدا نشد.");
+  if (!p) return send(env, chatId, "محصول پیدا نشد.");
 
-  const text =
-    `🥛 ${p.name}\n\n${p.description}\n\n`+
-    `💰 قیمت: ${money(p.price)}\n`+
-    `📦 موجودی: ${p.stock}\n\n`+
-    `برای اطلاعات بیشتر مقاله را انتخاب کنید.`;
+  const message =
+    `🥛 ${p.name}\n\n${p.description || ""}\n\n` +
+    `💰 قیمت: ${money(p.price)}\n` +
+    `📦 موجودی: ${p.stock}\n\n` +
+    "برای اطلاعات بیشتر مقاله را انتخاب کنید.";
 
   const keyboard = {
-    inline_keyboard:[
-      [{text:"📝 مقاله و معرفی محصول",callback_data:`article:${id}`}],
+    inline_keyboard: [
+      [{text:"📖 مقاله و معرفی محصول",callback_data:`article:${id}`}],
       [{text:"🛒 ثبت سفارش",callback_data:`order:${id}`}]
     ]
   };
 
   if (p.photo) {
-    return telegram(env,"sendPhoto",{
-      chat_id:chatId,
-      photo:p.photo,
-      caption:text,
-      reply_markup:keyboard
+    return telegram(env, "sendPhoto", {
+      chat_id: chatId,
+      photo: p.photo,
+      caption: message,
+      reply_markup: keyboard
     });
   }
 
-  return send(env,chatId,text,{reply_markup:keyboard});
+  return send(env, chatId, message, {reply_markup:keyboard});
 }
 
-async function handleCallback(env,query) {
+async function handleCallback(env, query) {
   const chatId = query.message?.chat?.id;
-  const userId = query.from.id;
+  const userId = query.from?.id;
   const data = query.data || "";
 
-  await telegram(env,"answerCallbackQuery",{
-    callback_query_id:query.id
+  await telegram(env, "answerCallbackQuery", {
+    callback_query_id: query.id
   });
 
-  if (!chatId) return;
+  if (!chatId || !userId) return;
 
-  const [action,value] = data.split(":");
+  const [action, value] = data.split(":");
   const id = Number(value);
 
   if (!Number.isInteger(id) || id < 1) return;
 
   if (action === "product") {
-    return showProduct(env,chatId,id);
+    return showProduct(env, chatId, id);
   }
 
   if (action === "article") {
@@ -264,12 +274,12 @@ async function handleCallback(env,query) {
       "SELECT * FROM products WHERE id = ?"
     ).bind(id).first();
 
-    if (!p) return send(env,chatId,"محصول پیدا نشد.");
+    if (!p) return send(env, chatId, "محصول پیدا نشد.");
 
     return send(
       env,
       chatId,
-      `📖 معرفی کامل ${p.name}\n\n${p.article || "مقاله‌ای ثبت نشده است."}\n\nقیمت: ${money(p.price)}`
+      `📖 معرفی ${p.name}\n\n${p.article || "مقاله‌ای ثبت نشده است."}\n\n💰 قیمت: ${money(p.price)}`
     );
   }
 
@@ -279,23 +289,23 @@ async function handleCallback(env,query) {
     ).bind(id).first();
 
     if (!p || p.stock <= 0) {
-      return send(env,chatId,"این محصول فعلاً موجود نیست.");
+      return send(env, chatId, "این محصول فعلاً موجود نیست.");
     }
 
-    await setSession(env.DB,userId,{
-      step:"quantity",
-      productId:p.id
+    await setSession(env.DB, userId, {
+      step: "quantity",
+      productId: p.id
     });
 
     return send(
       env,
       chatId,
-      `🛒 سفارش ${p.name}\nقیمت هر واحد: ${money(p.price)}\n\nتعداد موردنظر را وارد کنید.`
+      `🛒 سفارش ${p.name}\nقیمت هر واحد: ${money(p.price)}\n\nتعداد موردنظر را وارد کنید.\nبرای لغو /cancel را بفرستید.`
     );
   }
 }
 
-function smartAnswer(question,products) {
+function smartAnswer(question, products) {
   const q = normalize(question).toLowerCase();
 
   if (/سلام|درود|صبح بخیر/.test(q)) {
@@ -307,12 +317,12 @@ function smartAnswer(question,products) {
   }
 
   if (/تماس|تلفن|شماره/.test(q)) {
-    return `📞 ${STORE.phone}\n${STORE.phone2}\n${STORE.email}`;
+    return `📞 ${STORE.phone}\n${STORE.phone2}\n✉️ ${STORE.email}`;
   }
 
   if (/محصولات|چه دارید|چی دارید/.test(q)) {
     return "🥛 محصولات فروشگاه:\n\n" +
-      products.map(p=>`${p.name}: ${money(p.price)}`).join("\n");
+      products.map(p => `${p.name}: ${money(p.price)}`).join("\n");
   }
 
   const product = products.find(p =>
@@ -335,173 +345,193 @@ function smartAnswer(question,products) {
 }
 
 async function createOrder(env, chatId, userId, session, phone) {
+  const quantity = Number(session.quantity);
+
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1000) {
+    await clearSession(env.DB, userId);
+    return send(env, chatId, "تعداد سفارش معتبر نیست.");
+  }
+
   const p = await env.DB.prepare(
     "SELECT * FROM products WHERE id = ?"
   ).bind(session.productId).first();
 
   if (!p) {
-    await clearSession(env.DB,userId);
-    return send(env,chatId,"محصول پیدا نشد.");
-  }
-
-  const quantity = session.quantity;
-
-  if (p.stock < quantity) {
-    await clearSession(env.DB,userId);
-    return send(env,chatId,"موجودی محصول کافی نیست.");
+    await clearSession(env.DB, userId);
+    return send(env, chatId, "محصول پیدا نشد.");
   }
 
   const now = new Date().toISOString();
 
-  const results = await env.DB.batch([
-    env.DB.prepare(`
-      UPDATE products
-      SET stock = stock - ?
-      WHERE id = ? AND stock >= ?
-    `).bind(quantity,p.id,quantity),
+  try {
+    // دو دستور در یک batch تراکنشی اجرا می‌شوند.
+    // اگر موجودی کافی نباشد، سفارش ثبت نمی‌شود.
+    const results = await env.DB.batch([
+      env.DB.prepare(`
+        UPDATE products
+        SET stock = stock - ?
+        WHERE id = ? AND stock >= ?
+      `).bind(quantity, p.id, quantity),
 
-    env.DB.prepare(`
-      INSERT INTO orders
-      (user_id,customer_name,phone,product,product_id,quantity,total,created_at)
-      SELECT ?,?,?,?,?,?,price * ?,?
-      FROM products
-      WHERE id = ? AND changes() = 1
-    `).bind(
-      userId,
-      session.customerName,
-      phone,
-      p.name,
-      p.id,
-      quantity,
-      quantity,
-      now,
-      p.id
-    )
-  ]);
+      env.DB.prepare(`
+        INSERT INTO orders
+        (user_id,customer_name,phone,product,product_id,quantity,total,created_at)
+        SELECT ?,?,?,?,?,?,price * ?,?
+        FROM products
+        WHERE id = ? AND changes() = 1
+      `).bind(
+        userId,
+        session.customerName,
+        phone,
+        p.name,
+        p.id,
+        quantity,
+        quantity,
+        now,
+        p.id
+      )
+    ]);
 
-  if (!results[0]?.meta?.changes || !results[1]?.meta?.changes) {
-    await clearSession(env.DB,userId);
-    return send(env,chatId,"ثبت سفارش انجام نشد؛ لطفاً موجودی محصول را دوباره بررسی کنید.");
-  }
+    const updated = Number(results[0]?.meta?.changes || 0);
+    const inserted = Number(results[1]?.meta?.changes || 0);
 
-  const orderId = results[1].meta.last_row_id;
-  const total = p.price * quantity;
+    if (updated !== 1 || inserted !== 1) {
+      await clearSession(env.DB, userId);
+      return send(
+        env,
+        chatId,
+        "❌ موجودی محصول کافی نیست یا ثبت سفارش انجام نشد. لطفاً دوباره تلاش کنید."
+      );
+    }
 
-  await clearSession(env.DB,userId);
+    const orderId = results[1].meta.last_row_id;
+    const total = Number(p.price) * quantity;
 
-  await send(env,chatId,
-    `✅ سفارش شما ثبت شد.\n\nشماره سفارش: ${orderId}\nمحصول: ${p.name}\nتعداد: ${quantity}\nمبلغ: ${money(total)}\n\nپرداخت: حضوری\nوضعیت: در انتظار بررسی`,
-    {reply_markup:mainMenu}
-  );
+    await clearSession(env.DB, userId);
 
-  for (const id of adminIds(env)) {
-    await send(env,id,
-      `🔔 سفارش جدید\n\nشماره: ${orderId}\nنام: ${session.customerName}\nتلفن: ${phone}\nمحصول: ${p.name}\nتعداد: ${quantity}\nمبلغ: ${money(total)}`
+    await send(
+      env,
+      chatId,
+      `✅ سفارش شما ثبت شد.\n\n` +
+      `شماره سفارش: ${orderId}\n` +
+      `محصول: ${p.name}\n` +
+      `تعداد: ${quantity}\n` +
+      `مبلغ: ${money(total)}\n\n` +
+      `پرداخت: حضوری\nوضعیت: در انتظار بررسی`,
+      {reply_markup:mainMenu}
     );
+
+    for (const adminId of adminIds(env)) {
+      try {
+        await send(
+          env,
+          adminId,
+          `🔔 سفارش جدید\n\nشماره: ${orderId}\nنام: ${session.customerName}\nتلفن: ${phone}\nمحصول: ${p.name}\nتعداد: ${quantity}\nمبلغ: ${money(total)}`
+        );
+      } catch (error) {
+        console.error("Admin notification failed:", error);
+      }
+    }
+  } catch (error) {
+    console.error("Order creation failed:", error);
+    await clearSession(env.DB, userId);
+    return send(env, chatId, "ثبت سفارش با خطا مواجه شد. لطفاً دوباره تلاش کنید.");
   }
 }
 
-async function handleAdminCommand(env,msg,admin) {
+async function handleAdminCommand(env, msg) {
   const chatId = msg.chat.id;
   const text = normalize(msg.text);
+  const admin = await isAdmin(env, msg.from.id);
 
   if (!admin) return false;
 
   if (text.startsWith("/addproduct ")) {
-    const parts = text.slice(12).split("|").map(x=>x.trim());
+    const parts = text.slice(12).split("|").map(x => x.trim());
 
     if (parts.length < 3) {
-      await send(env,chatId,
+      await send(env, chatId,
         "فرمت افزودن محصول:\n/addproduct نام|قیمت|موجودی|توضیحات"
       );
       return true;
     }
 
-    const [name,priceText,stockText,description=""] = parts;
-    const price = Number(priceText);
-    const stock = Number(stockText);
+    const [name, priceText, stockText, description = ""] = parts;
+    const price = Number(normalize(priceText));
+    const stock = Number(normalize(stockText));
 
     if (!name || name.length > 100 ||
         !Number.isSafeInteger(price) || price < 0 ||
         !Number.isInteger(stock) || stock < 0) {
-      await send(env,chatId,"اطلاعات محصول معتبر نیست.");
+      await send(env, chatId, "اطلاعات محصول معتبر نیست.");
       return true;
     }
 
     const result = await env.DB.prepare(`
-      INSERT INTO products (name,price,stock,description)
-      VALUES (?,?,?,?)
-    `).bind(name,price,stock,description).run();
+      INSERT INTO products(name,price,stock,description)
+      VALUES(?,?,?,?)
+    `).bind(name, price, stock, description).run();
 
-    await send(env,chatId,
+    await send(
+      env,
+      chatId,
       `✅ محصول اضافه شد.\nشناسه: ${result.meta.last_row_id}\nنام: ${name}`,
       {reply_markup:adminMenu}
     );
+
     return true;
   }
 
   if (text.startsWith("/setprice ")) {
     const parts = text.split(/\s+/);
-    const id = Number(parts[1]);
-    const price = Number(parts[2]);
+    const id = Number(normalize(parts[1]));
+    const price = Number(normalize(parts[2]));
 
     if (!Number.isInteger(id) || id < 1 ||
         !Number.isSafeInteger(price) || price < 0) {
-      await send(env,chatId,"فرمت صحیح:\n/setprice شناسه قیمت");
+      await send(env, chatId, "فرمت صحیح:\n/setprice شناسه قیمت");
       return true;
     }
 
     const result = await env.DB.prepare(
       "UPDATE products SET price = ? WHERE id = ?"
-    ).bind(price,id).run();
+    ).bind(price, id).run();
 
-    await send(env,chatId,
-      result.meta.changes
-        ? "✅ قیمت محصول تغییر کرد."
-        : "محصول پیدا نشد."
+    await send(env, chatId,
+      result.meta.changes ? "✅ قیمت تغییر کرد." : "محصول پیدا نشد."
     );
     return true;
   }
 
   if (text.startsWith("/stock ")) {
     const parts = text.split(/\s+/);
-    const id = Number(parts[1]);
-    const stock = Number(parts[2]);
+    const id = Number(normalize(parts[1]));
+    const stock = Number(normalize(parts[2]));
 
     if (!Number.isInteger(id) || id < 1 ||
         !Number.isInteger(stock) || stock < 0) {
-      await send(env,chatId,"فرمت صحیح:\n/stock شناسه موجودی");
+      await send(env, chatId, "فرمت صحیح:\n/stock شناسه موجودی");
       return true;
     }
 
     const result = await env.DB.prepare(
       "UPDATE products SET stock = ? WHERE id = ?"
-    ).bind(stock,id).run();
+    ).bind(stock, id).run();
 
-    await send(env,chatId,
-      result.meta.changes
-        ? "✅ موجودی محصول تغییر کرد."
-        : "محصول پیدا نشد."
+    await send(env, chatId,
+      result.meta.changes ? "✅ موجودی تغییر کرد." : "محصول پیدا نشد."
     );
     return true;
   }
 
   if (text.startsWith("/status ")) {
     const parts = text.split(/\s+/);
-    const id = Number(parts[1]);
+    const id = Number(normalize(parts[1]));
     const status = parts.slice(2).join(" ");
 
-    if (!Number.isInteger(id) || id < 1 || !status || status.length > 80) {
-      await send(env,chatId,"فرمت صحیح:\n/status شماره سفارش وضعیت جدید");
-      return true;
-    }
-
-    const result = await env.DB.prepare(
-      "UPDATE orders SET status = ? WHERE id = ?"
-    ).bind(status,id).run();
-
-    if (!result.meta.changes) {
-      await send(env,chatId,"سفارش پیدا نشد.");
+    if (!Number.isInteger(id) || id < 1 ||
+        !status || status.length > 80) {
+      await send(env, chatId, "فرمت صحیح:\n/status شماره سفارش وضعیت جدید");
       return true;
     }
 
@@ -509,138 +539,164 @@ async function handleAdminCommand(env,msg,admin) {
       "SELECT user_id FROM orders WHERE id = ?"
     ).bind(id).first();
 
-    await send(env,order.user_id,
+    if (!order) {
+      await send(env, chatId, "سفارش پیدا نشد.");
+      return true;
+    }
+
+    await env.DB.prepare(
+      "UPDATE orders SET status = ? WHERE id = ?"
+    ).bind(status, id).run();
+
+    await send(env, order.user_id,
       `📦 وضعیت سفارش شماره ${id} تغییر کرد:\n${status}`
     );
 
-    await send(env,chatId,"✅ وضعیت سفارش به‌روزرسانی شد.");
+    await send(env, chatId, "✅ وضعیت سفارش به‌روزرسانی شد.");
     return true;
   }
 
   return false;
 }
 
-async function handleMessage(env,msg) {
+async function handleMessage(env, msg) {
   if (!msg.from || !msg.chat) return;
 
   const chatId = msg.chat.id;
   const userId = msg.from.id;
   const text = normalize(msg.text || "");
-  const admin = await isAdmin(env,userId);
 
   if (text === "/start") {
-    await clearSession(env.DB,userId);
+    await clearSession(env.DB, userId);
 
-    return send(env,chatId,
+    return send(
+      env,
+      chatId,
       `سلام 🌹\n\nبه ${STORE.name} خوش آمدید.\nمن دستیار فروشگاه هستم.`,
       {reply_markup:mainMenu}
     );
   }
 
   if (text === "/myid") {
-    return send(env,chatId,`شناسه عددی شما: ${userId}`);
+    return send(env, chatId, `شناسه عددی شما: ${userId}`);
   }
 
   if (text === "/cancel") {
-    await clearSession(env.DB,userId);
-    return send(env,chatId,"عملیات لغو شد.",{reply_markup:mainMenu});
+    await clearSession(env.DB, userId);
+    return send(env, chatId, "عملیات لغو شد.", {reply_markup:mainMenu});
   }
 
-  if (text === "/admin") {
-    if (!admin) return send(env,chatId,"شما دسترسی مدیریت ندارید.");
+  const admin = await isAdmin(env, userId);
 
-    return send(env,chatId,
-      "⚙️ پنل مدیریت شیرگاه\n\nدستورات مدیریت:\n/addproduct نام|قیمت|موجودی|توضیحات\n/setprice شناسه قیمت\n/stock شناسه موجودی\n/status شماره سفارش وضعیت",
+  if (text === "/admin") {
+    if (!admin) {
+      return send(env, chatId, "شما دسترسی مدیریت ندارید.");
+    }
+
+    return send(
+      env,
+      chatId,
+      "⚙️ پنل مدیریت شیرگاه\n\n" +
+      "دستورات:\n" +
+      "/addproduct نام|قیمت|موجودی|توضیحات\n" +
+      "/setprice شناسه قیمت\n" +
+      "/stock شناسه موجودی\n" +
+      "/status شماره سفارش وضعیت",
       {reply_markup:adminMenu}
     );
   }
 
-  if (admin && await handleAdminCommand(env,msg,admin)) {
-    return;
-  }
+  if (admin && await handleAdminCommand(env, msg)) return;
 
   if (text === "🛍 محصولات فروشگاه" || text === "📝 ثبت سفارش") {
-    return showProducts(env,chatId);
+    return showProducts(env, chatId);
   }
 
   if (text === "📦 پیگیری سفارش" || text === "/myorders") {
-    const rows = await env.DB.prepare(
-      "SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 10"
-    ).bind(userId).all();
+    const rows = await env.DB.prepare(`
+      SELECT * FROM orders
+      WHERE user_id = ?
+      ORDER BY id DESC LIMIT 10
+    `).bind(userId).all();
 
-    if (!rows.results.length) {
-      return send(env,chatId,"هنوز سفارشی ثبت نکرده‌اید.");
+    if (!rows.results?.length) {
+      return send(env, chatId, "هنوز سفارشی ثبت نکرده‌اید.", {
+        reply_markup:mainMenu
+      });
     }
 
     const output = rows.results.map(o =>
       `شماره: ${o.id}\nمحصول: ${o.product}\nتعداد: ${o.quantity}\nمبلغ: ${money(o.total)}\nوضعیت: ${o.status}`
     ).join("\n\n");
 
-    return send(env,chatId,"📦 سفارش‌های شما:\n\n"+output);
+    return send(env, chatId, "📦 سفارش‌های شما:\n\n" + output, {
+      reply_markup:mainMenu
+    });
   }
 
-  const session = await getSession(env.DB,userId);
+  const session = await getSession(env.DB, userId);
 
   if (session) {
     if (session.step === "quantity") {
-      const quantity = Number(text);
+      const quantity = Number(normalize(text));
 
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1000) {
-        return send(env,chatId,"لطفاً تعداد معتبر وارد کنید. برای لغو /cancel را بفرستید.");
+        return send(env, chatId, "تعداد معتبر وارد کنید. برای لغو /cancel را بفرستید.");
       }
 
       session.quantity = quantity;
       session.step = "customer_name";
 
-      await setSession(env.DB,userId,session);
-      return send(env,chatId,"نام و نام خانوادگی خود را وارد کنید:");
+      await setSession(env.DB, userId, session);
+      return send(env, chatId, "نام و نام خانوادگی خود را وارد کنید:");
     }
 
     if (session.step === "customer_name") {
       if (text.length < 2 || text.length > 80) {
-        return send(env,chatId,"نام معتبر وارد کنید.");
+        return send(env, chatId, "نام معتبر وارد کنید.");
       }
 
       session.customerName = text;
       session.step = "customer_phone";
 
-      await setSession(env.DB,userId,session);
-      return send(env,chatId,"شماره تماس خود را وارد کنید:");
+      await setSession(env.DB, userId, session);
+      return send(env, chatId, "شماره تماس خود را وارد کنید:");
     }
 
     if (session.step === "customer_phone") {
-      const phone = text.replace(/[\s-]/g,"");
+      const phone = normalize(text).replace(/[\s-]/g, "");
 
       if (!/^\+?[0-9]{8,15}$/.test(phone)) {
-        return send(env,chatId,"شماره تماس معتبر وارد کنید.");
+        return send(env, chatId, "شماره تماس معتبر وارد کنید.");
       }
 
-      return createOrder(env,chatId,userId,session,phone);
+      return createOrder(env, chatId, userId, session, phone);
     }
   }
 
   if (text === "🤖 راهنمای هوشمند") {
-    return send(env,chatId,
-      "سؤال خود را درباره محصولات، قیمت‌ها یا فروشگاه بنویسید."
+    return send(env, chatId,
+      "سؤال خود را درباره محصولات، قیمت‌ها یا فروشگاه بنویسید.",
+      {reply_markup:mainMenu}
     );
   }
 
   if (text === "📞 تماس با ما") {
-    return send(env,chatId,
+    return send(env, chatId,
       `📞 ${STORE.name}\nتلفن: ${STORE.phone}\nتلفن دوم: ${STORE.phone2}\nایمیل: ${STORE.email}`,
       {reply_markup:mainMenu}
     );
   }
 
   if (text === "📍 آدرس فروشگاه") {
-    return send(env,chatId,
+    return send(env, chatId,
       `📍 ${STORE.address}\n🗺 ${STORE.map}`,
       {reply_markup:mainMenu}
     );
   }
 
   if (text === "ℹ️ درباره ما") {
-    return send(env,chatId,
+    return send(env, chatId,
       `🥛 به ${STORE.name} خوش آمدید.\n\nبرای مشاهده محصولات و ثبت سفارش از منوی اصلی استفاده کنید.`,
       {reply_markup:mainMenu}
     );
@@ -653,9 +709,9 @@ async function handleMessage(env,msg) {
       `${p.id}: ${p.name} | ${money(p.price)} | موجودی: ${p.stock}`
     ).join("\n");
 
-    return send(env,chatId,
-      "📚 محصولات:\n\n"+(output || "محصولی وجود ندارد.")+
-      "\n\nبرای مدیریت از دستورات /addproduct و /setprice و /stock استفاده کنید.",
+    return send(env, chatId,
+      "📚 محصولات:\n\n" + (output || "محصولی وجود ندارد.") +
+      "\n\nدستورات: /addproduct ، /setprice ، /stock",
       {reply_markup:adminMenu}
     );
   }
@@ -665,40 +721,40 @@ async function handleMessage(env,msg) {
       "SELECT * FROM orders ORDER BY id DESC LIMIT 20"
     ).all();
 
-    const output = rows.results.map(o =>
+    const output = (rows.results || []).map(o =>
       `شماره: ${o.id}\nنام: ${o.customer_name}\nتلفن: ${o.phone}\nمحصول: ${o.product}\nتعداد: ${o.quantity}\nمبلغ: ${money(o.total)}\nوضعیت: ${o.status}`
     ).join("\n\n");
 
-    return send(env,chatId,
-      "📋 سفارش‌ها:\n\n"+(output || "سفارشی وجود ندارد.")
+    return send(env, chatId,
+      "📋 سفارش‌ها:\n\n" + (output || "سفارشی وجود ندارد."),
+      {reply_markup:adminMenu}
     );
   }
 
   if (admin && text === "🔙 منوی اصلی") {
-    return send(env,chatId,"منوی اصلی",{reply_markup:mainMenu});
+    return send(env, chatId, "منوی اصلی", {reply_markup:mainMenu});
   }
 
   if (text && !text.startsWith("/")) {
     const products = await getProducts(env.DB);
 
-    return send(env,chatId,smartAnswer(text,products),{
+    return send(env, chatId, smartAnswer(text, products), {
       reply_markup:mainMenu
     });
   }
 }
 
 export default {
-  async fetch(request,env) {
+  async fetch(request, env) {
     const url = new URL(request.url);
 
-    // سلامت Worker
     if (request.method === "GET" && url.pathname === "/") {
       return new Response("Shirgah Telegram Worker is running.", {
-        headers: {"Content-Type":"text/plain; charset=utf-8"}
+        headers:{"Content-Type":"text/plain; charset=utf-8"}
       });
     }
 
-    // ثبت امن Webhook از طریق Cloudflare
+    // راه‌اندازی Webhook
     if (url.pathname === "/setup-webhook") {
       if (request.method !== "POST") {
         return new Response("Method not allowed", {status:405});
@@ -707,56 +763,48 @@ export default {
       if (!env.WEBHOOK_SETUP_KEY ||
           !env.TELEGRAM_BOT_TOKEN ||
           !env.WEBHOOK_SECRET) {
-        return new Response("Setup configuration incomplete", {
-          status:500
-        });
+        return new Response("Setup configuration incomplete", {status:500});
       }
 
       const auth = request.headers.get("Authorization");
       const expected = `Bearer ${env.WEBHOOK_SETUP_KEY}`;
 
-      if (!auth || auth !== expected) {
+      if (auth !== expected) {
         return new Response("Unauthorized", {status:401});
       }
 
       try {
         const webhookUrl = `${url.origin}/`;
 
-        const result = await telegram(env,"setWebhook",{
+        const result = await telegram(env, "setWebhook", {
           url:webhookUrl,
           secret_token:env.WEBHOOK_SECRET,
           allowed_updates:["message","callback_query"],
           drop_pending_updates:false
         });
 
-        return Response.json({
+        return json({
           success:true,
           message:"Shirgah Telegram Webhook registered successfully",
           webhook_url:webhookUrl,
           telegram_result:result.result
         });
       } catch (error) {
-        console.error("Webhook setup error:",error);
-
-        return Response.json({
+        console.error("Webhook setup error:", error);
+        return json({
           success:false,
           message:"Webhook registration failed"
-        },{status:502});
+        }, 502);
       }
     }
 
-    // دریافت پیام‌های تلگرام
-    if (request.method !== "POST") {
-      return new Response("Method not allowed",{status:405});
-    }
-
-    if (url.pathname !== "/") {
-      return new Response("Not found",{status:404});
+    if (request.method !== "POST" || url.pathname !== "/") {
+      return new Response("Not found", {status:404});
     }
 
     if (!env.DB || !env.TELEGRAM_BOT_TOKEN || !env.WEBHOOK_SECRET) {
       console.error("Missing Worker configuration.");
-      return new Response("Worker configuration incomplete",{status:500});
+      return new Response("Worker configuration incomplete", {status:500});
     }
 
     const secret = request.headers.get(
@@ -764,7 +812,7 @@ export default {
     );
 
     if (secret !== env.WEBHOOK_SECRET) {
-      return new Response("Unauthorized",{status:401});
+      return new Response("Unauthorized", {status:401});
     }
 
     try {
@@ -773,15 +821,15 @@ export default {
       await setupDB(env.DB);
 
       if (update.callback_query) {
-        await handleCallback(env,update.callback_query);
+        await handleCallback(env, update.callback_query);
       } else if (update.message) {
-        await handleMessage(env,update.message);
+        await handleMessage(env, update.message);
       }
 
       return new Response("OK");
     } catch (error) {
-      console.error("Worker error:",error);
-      return new Response("Internal error",{status:500});
+      console.error("Worker error:", error);
+      return new Response("Internal error", {status:500});
     }
   }
 };
